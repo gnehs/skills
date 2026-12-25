@@ -1,0 +1,128 @@
+{
+  "說明": "把 ops 放進 MCP change_tables 的 { projectId, nodeId, basis, ops, reason }。basis 用 list_tables 回傳的值。",
+  "ops": [
+    {
+      "op": "add",
+      "name": "電子發票",
+      "columns": [
+        {
+          "name": "發票號碼",
+          "type": "text"
+        },
+        {
+          "name": "發票日期",
+          "type": "date"
+        },
+        {
+          "name": "發票時間",
+          "type": "text"
+        },
+        {
+          "name": "開立時間",
+          "type": "text"
+        },
+        {
+          "name": "總金額",
+          "type": "number"
+        },
+        {
+          "name": "狀態",
+          "type": "text"
+        },
+        {
+          "name": "捐贈註記",
+          "type": "text"
+        },
+        {
+          "name": "賣方名稱",
+          "type": "text"
+        },
+        {
+          "name": "賣方統編",
+          "type": "text"
+        },
+        {
+          "name": "幣別",
+          "type": "text"
+        },
+        {
+          "name": "賣方地址",
+          "type": "text"
+        },
+        {
+          "name": "買方名稱",
+          "type": "text"
+        },
+        {
+          "name": "主要備註",
+          "type": "text"
+        },
+        {
+          "name": "載具註記",
+          "type": "text"
+        },
+        {
+          "name": "隨機碼",
+          "type": "text"
+        },
+        {
+          "name": "字軌狀態",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "name": "發票明細",
+      "columns": [
+        {
+          "name": "品項",
+          "type": "text"
+        },
+        {
+          "name": "數量",
+          "type": "number"
+        },
+        {
+          "name": "單價",
+          "type": "number"
+        },
+        {
+          "name": "金額",
+          "type": "number"
+        },
+        {
+          "name": "電子發票",
+          "type": "relation",
+          "table": "電子發票"
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "name": "同步紀錄",
+      "columns": [
+        {
+          "name": "時間",
+          "type": "text"
+        },
+        {
+          "name": "狀態",
+          "type": "text"
+        },
+        {
+          "name": "說明",
+          "type": "text"
+        },
+        {
+          "name": "新增",
+          "type": "number"
+        },
+        {
+          "name": "掃描",
+          "type": "number"
+        }
+      ]
+    }
+  ]
+}

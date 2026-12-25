@@ -1,0 +1,15 @@
+{
+  "read": [],
+  "write": [
+    "nd_REPLACE_WITH_DATABASE_ID"
+  ],
+  "files": true,
+  "sites": [],
+  "connect": {
+    "einvoice": {
+      "url": "https://service-mc.einvoice.nat.gov.tw",
+      "login": "project",
+      "write": true
+    }
+  }
+}

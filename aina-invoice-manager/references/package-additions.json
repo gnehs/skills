@@ -1,0 +1,7 @@
+{
+  "說明": "在 ~/app 執行 pnpm add jimp@0.22.10 onnxruntime-web@1.31.1；package.json 和 pnpm-lock.yaml 一起提交。版本不要降：onnxruntime-web 1.23.2 以前沒有匯出 wasm。",
+  "dependencies": {
+    "jimp": "0.22.10",
+    "onnxruntime-web": "1.31.1"
+  }
+}
