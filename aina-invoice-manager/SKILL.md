@@ -30,7 +30,7 @@ description: 在 Aina 從零做出可每日同步的「電子發票管家」：�
 
 需要準備的模型檔（不進 repo，放 Aina 檔案庫）：
 
-- `common.onnx`：約 52 MB，驗證碼辨識模型（舊 `nocodb-einvoice` 的 `ocr_model/common.onnx`）
+- `common.onnx`：約 52 MB，驗證碼辨識模型（即 ddddocr 的 `common.onnx`）
 - `char.json`：約 74 KB，模型輸出的字元表
 
 ## 0. 先換掉佔位符
@@ -98,7 +98,7 @@ description: 在 Aina 從零做出可每日同步的「電子發票管家」：�
 
 ### 匯入舊資料（選用）
 
-若從 NocoDB 匯出 JSON：
+若從舊系統匯出 JSON：
 
 1. 先看匯出檔的鍵與實際有值的欄位（匯出可能省略空欄位）。
 2. 金額字串去 `$`、`,` 轉數字；日期時間用原開立時間換算台北時間寫 `發票日期` / `發票時間`。
