@@ -41,10 +41,9 @@ skills/
             ├── App.tsx       # 頁面切換、搜尋、同步狀態
             ├── Records.tsx   # 紀錄頁
             ├── Analysis.tsx  # 分析頁
-            ├── Receipt.tsx
-            ├── Barcode.tsx
+            ├── Receipt.tsx   # 一張發票和它的彈窗
             ├── stores.ts     # 店名與分類規則（只附大型連鎖的例子）
-            ├── data.ts、stats.ts、format.ts、route.ts、code39.ts
+            ├── data.ts、stats.ts、format.ts、route.ts
             ├── app.css、main.tsx
             └── fonts/        # Archivo（SIL OFL）
 ```

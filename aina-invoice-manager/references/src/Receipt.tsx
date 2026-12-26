@@ -1,19 +1,17 @@
 import { Check, Copy, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { invoiceBarcode } from './code39'
 import type { Invoice } from './data'
 import { cost, day, invoiceNo, longDate, md, money, num, price } from './format'
 import { go, NO_FILTER } from './route'
 import { catName } from './stores'
 
-/** 一張發票，印在紙上的樣子。 */
+/** 一張發票：店家、買了什麼、總計，再來才是號碼這些。 */
 export function Receipt({ invoice: i, all, ready, onLeave }: { invoice: Invoice; all: Invoice[]; ready: boolean; onLeave?: () => void }) {
   const [more, setMore] = useState(false)
   const paid = i.items.filter((t) => t.amount !== 0)
   const free = i.items.filter((t) => t.amount === 0)
   const listed = i.items.reduce((t, x) => t + x.amount, 0)
   const gap = i.items.length ? i.amount - listed : 0
-  const bars = useMemo(() => invoiceBarcode(i.no, i.date, i.code), [i])
 
   const here = useMemo(() => {
     const visits = all.filter((x) => x.brand === i.brand)
@@ -30,8 +28,7 @@ export function Receipt({ invoice: i, all, ready, onLeave }: { invoice: Invoice;
 
   return (
     <article className="rc" aria-label={`${i.brand}的發票`}>
-      <div className="rc-lift">
-        <div className="rc-paper">
+      <div className="rc-paper">
           <header>
             <p className="rc-brand">{i.brand}</p>
             {i.legal === i.brand ? null : <p className="rc-legal">{i.legal}</p>}
@@ -78,7 +75,7 @@ export function Receipt({ invoice: i, all, ready, onLeave }: { invoice: Invoice;
 
           <div className="rc-total">
             <span>總計</span>
-            <strong className="fp-big">{cost(i)}</strong>
+            <strong className="fp-n">{cost(i)}</strong>
           </div>
           {Math.abs(gap) > 1 ? (
             <p className="rc-gap">
@@ -111,19 +108,11 @@ export function Receipt({ invoice: i, all, ready, onLeave }: { invoice: Invoice;
             ) : null}
           </dl>
 
-          {bars ? (
-            <svg className="rc-code" viewBox={`0 0 ${bars.width} 30`} preserveAspectRatio="none" role="img" aria-label="發票條碼">
-              {bars.bars.map(([x, w]) => (
-                <rect key={x} x={x} width={w} height="30" />
-              ))}
-            </svg>
-          ) : null}
-        </div>
       </div>
 
       <footer className="rc-more-of">
         <p>
-          <i data-cat={i.cat} aria-hidden="true" />
+          <i className="dot" data-cat={i.cat} aria-hidden="true" />
           {catName(i.cat)}
           {here.count > 1 ? (
             <>
@@ -180,7 +169,10 @@ function CopyNo({ no }: { no: string }) {
   )
 }
 
-/** 手機和分析頁：發票從下面升上來，往下拉、按旁邊或上一頁就收起來。 */
+/** 收起來要多久，和 app.css 的 .sheet[data-leaving] 一樣。 */
+const LEAVE = 160
+
+/** 沒有右欄時的發票。手機從下面推上來，往下拉就收；寬的畫面在中間淡入。按旁邊、Esc 或上一頁都會收起來。 */
 export function ReceiptSheet({ invoice, all, ready, onClose }: { invoice: Invoice; all: Invoice[]; ready: boolean; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -188,15 +180,29 @@ export function ReceiptSheet({ invoice, all, ready, onClose }: { invoice: Invoic
   const close = useRef(onClose)
   close.current = onClose
 
+  const leave = () => {
+    const dialog = box.current
+    if (!dialog || dialog.dataset.leaving === '') return
+    dialog.dataset.leaving = ''
+    const done = () => {
+      // 先關再拿掉，焦點才會回到原本那一列
+      dialog.close()
+      close.current()
+    }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) done()
+    else setTimeout(done, LEAVE)
+  }
+
   useEffect(() => {
-    const dialog = box.current!
-    dialog.showModal()
+    box.current!.showModal()
+    // 焦點放在整張發票，不要一打開就圈住關閉鈕
+    box.current!.focus({ preventScroll: true })
     // 手機的「上一頁」是收起發票，不是離開
     history.pushState({ receipt: true }, '', location.hash)
     let left = false
     const back = () => {
       left = true
-      close.current()
+      leave()
     }
     window.addEventListener('popstate', back)
     return () => {
@@ -205,18 +211,11 @@ export function ReceiptSheet({ invoice, all, ready, onClose }: { invoice: Invoic
     }
   }, [])
 
-  const leave = () => {
-    const dialog = box.current!
-    dialog.dataset.leaving = ''
-    const done = () => close.current()
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) done()
-    else setTimeout(done, 200)
-  }
-
   return (
     <dialog
       ref={box}
       className="sheet"
+      tabIndex={-1}
       aria-label={`${invoice.brand}，${md(invoice.date)}`}
       onCancel={(e) => {
         e.preventDefault()
@@ -229,6 +228,8 @@ export function ReceiptSheet({ invoice, all, ready, onClose }: { invoice: Invoic
           className="sheet-grab"
           onPointerDown={(e) => {
             drag.current = e.clientY
+            // 拉的時候跟著手指，放開才用動畫
+            body.current!.style.transition = 'none'
             e.currentTarget.setPointerCapture(e.pointerId)
           }}
           onPointerMove={(e) => {
@@ -237,11 +238,13 @@ export function ReceiptSheet({ invoice, all, ready, onClose }: { invoice: Invoic
           onPointerUp={(e) => {
             const by = drag.current === null ? 0 : e.clientY - drag.current
             drag.current = null
+            body.current!.style.transition = ''
             if (by > 80) leave()
             else body.current!.style.translate = ''
           }}
           onPointerCancel={() => {
             drag.current = null
+            body.current!.style.transition = ''
             body.current!.style.translate = ''
           }}
         />

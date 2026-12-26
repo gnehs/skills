@@ -40,10 +40,7 @@ export function App() {
   return (
     <div className="fp" data-page={page} data-finding={open || undefined}>
       <header className="fp-top">
-        <h1 className="fp-mark">
-          <i aria-hidden="true" />
-          發票管家
-        </h1>
+        <h1 className="fp-mark">發票管家</h1>
         <nav className="fp-nav" aria-label="頁面">
           {PAGES.map(({ id, name, icon: Icon }) => (
             <button key={id} type="button" aria-current={page === id ? 'page' : undefined} onClick={() => go({ page: id })}>

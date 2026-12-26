@@ -1,17 +1,17 @@
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from 'lucide-react'
-import { memo, type ReactNode, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import type { Book, Invoice } from './data'
 import { cost, longDate, md, money, num, percent, price, short, today } from './format'
 import { ReceiptSheet } from './Receipt'
 import { go, NO_FILTER, useRoute } from './route'
 import { byCat, byHour, byMonth, byStore, type CatSum, days, fixed, habits, inside, type MonthSum, rival, type Scope, spanOf, sum } from './stats'
-import { type Cat, CATS, catName } from './stores'
+import { type Cat, catName } from './stores'
 
 const toRecords = (filter: Partial<typeof NO_FILTER>) => go({ page: 'records', filter: { ...NO_FILTER, ...filter } })
 
 export function Analysis({ book }: { book: Book }) {
   const all = book.invoices
-  if (!all) return <main className="an wait" aria-busy="true" aria-label="讀取中"><div className="wait-head" /><div className="wait-code" /></main>
+  if (!all) return <main className="an wait" aria-busy="true" aria-label="讀取中"><div className="wait-head" /><div className="wait-chart" /></main>
   return <Report all={all} ready={book.itemsReady} />
 }
 
@@ -67,7 +67,7 @@ function Report({ all, ready }: { all: Invoice[]; ready: boolean }) {
               {scope.year ? name : `從 ${longDate(first).replace(/（.*/, '')}`}
               {running || !scope.year ? '到今天' : ''}，花了
             </h2>
-            <p className="an-sum fp-big" style={{ '--ch': money(total).length } as React.CSSProperties}>{money(total)}</p>
+            <p className="an-sum fp-n">{money(total)}</p>
             <p className="an-say">
               {versus ? <Versus now={sum(versus.now)} then={sum(versus.then)} partial={versus.span.from.slice(5) !== span.from.slice(5)} from={versus.span} year={scope.year! - 1} month={scope.month} running={running} /> : null}
               <b className="fp-n">{num(list.length)}</b> 張發票，平均一天 <b className="fp-n">{money(total / days(span))}</b>。
@@ -79,9 +79,9 @@ function Report({ all, ready }: { all: Invoice[]; ready: boolean }) {
             </p>
           </section>
 
-          <YearCode list={list} total={total} tick={scope.month ? 10 : scope.year ? 7 : 4} onPick={setPick} />
-
           <Months rows={months} scope={scope} onPick={(m) => setScope(scope.year === m.year && scope.month === m.month ? { ...scope, month: null } : { year: m.year, month: m.month })} />
+
+          <Dearest list={list} total={total} onPick={setPick} />
 
           <Where cats={cats} list={list} total={total} versus={versus !== null} />
 
@@ -111,128 +111,35 @@ function Versus({ now, then, partial, from, year, month, running }: { now: numbe
   )
 }
 
-/**
- * 整段時間印成一條條碼。寬度就是金額，所以整條的長度等於總花費，一眼看出是大錢還是小錢堆出來的。
- */
-const YearCode = memo(function YearCode({ list, total, tick, onPick }: { list: Invoice[]; total: number; /** 刻度印到日期的第幾個字：4 是年、7 是月、10 是日 */ tick: 4 | 7 | 10; onPick: (i: Invoice) => void }) {
-  const box = useRef<HTMLDivElement>(null)
-  const [at, setAt] = useState<{ k: number; x: number; flip: boolean } | null>(null)
-  const line = useMemo(() => {
-    let x = 0
-    return [...list]
-      .reverse()
-      .filter((i) => !i.usd && i.amount > 0)
-      .map((i) => {
-        const from = x
-        x += i.amount
-        return { i, from }
-      })
-  }, [list])
-  const sorted = useMemo(() => [...line].sort((a, b) => b.i.amount - a.i.amount), [line])
-  const five = sorted.slice(0, 5)
-  const share = five.reduce((t, b) => t + b.i.amount, 0) / total
-  // 一半的錢是幾張發票花掉的
-  let run = 0
-  const half = sorted.findIndex((b) => (run += b.i.amount) >= total / 2) + 1
-  const ticks = useMemo(() => {
-    const seen = new Map<string, { from: number; to: number }>()
-    for (const { i, from } of line) {
-      const key = i.date.slice(0, tick)
-      const t = seen.get(key)
-      if (t) t.to = from + i.amount
-      else seen.set(key, { from, to: from + i.amount })
-    }
-    return [...seen]
-  }, [line, tick])
-
-  const point = (x: number) => {
-    const r = box.current!.getBoundingClientRect()
-    const want = ((x - r.left) / r.width) * total
-    let low = 0
-    let high = line.length - 1
-    while (low < high) {
-      const mid = (low + high + 1) >> 1
-      if (line[mid]!.from <= want) low = mid
-      else high = mid - 1
-    }
-    return { k: low, r }
-  }
-  const hover = (e: React.PointerEvent) => {
-    const { k, r } = point(e.clientX)
-    const b = line[k]
-    if (!b) return
-    const x = ((b.from + b.i.amount / 2) / total) * r.width
-    setAt({ k, x, flip: x > r.width / 2 })
-  }
-  const on = at ? line[at.k] : null
-
+/** 最貴的五張，還有錢集中在幾張上。 */
+function Dearest({ list, total, onPick }: { list: Invoice[]; total: number; onPick: (i: Invoice) => void }) {
+  const { five, share, half } = useMemo(() => {
+    const sorted = list.filter((i) => !i.usd && i.amount > 0).sort((a, b) => b.amount - a.amount)
+    const five = sorted.slice(0, 5)
+    let run = 0
+    return { five, share: five.reduce((t, i) => t + i.amount, 0), half: sorted.findIndex((i) => (run += i.amount) >= total / 2) + 1 }
+  }, [list, total])
+  if (five.length < 5) return null
   return (
-    <section className="yc" aria-label="每一張發票占多少">
-      <div
-        className="yc-code"
-        ref={box}
-        onPointerMove={hover}
-        onPointerDown={hover}
-        onPointerLeave={() => setAt(null)}
-        onClick={(e) => onPick(line[point(e.clientX).k]!.i)}
-      >
-        <svg viewBox={`0 0 ${total} 1`} preserveAspectRatio="none" aria-hidden="true">
-          {line.map(({ i, from }) => (
-            <rect key={i.id} data-cat={i.cat} x={from} width={i.amount} height="1" />
-          ))}
-        </svg>
-        {/* 貴的那幾張之間留一條縫，看得出是一張一張 */}
-        {sorted.slice(0, 40).map(({ i, from }) => (
-          <i key={i.id} style={{ left: `${(from / total) * 100}%` }} aria-hidden="true" />
-        ))}
-        {sorted.slice(0, 8).map(({ i, from }) =>
-          i.amount / total > 0.09 ? (
-            <span key={i.id} data-cat={i.cat} data-wide={i.amount / total > 0.2 || undefined} style={{ left: `${(from / total) * 100}%`, '--w': `${(i.amount / total) * 100}cqi`, '--ch': cost(i).length } as React.CSSProperties} aria-hidden="true">
-              <b>{i.brand}</b>
-              <strong className="fp-big">{cost(i)}</strong>
-            </span>
-          ) : null,
-        )}
-        {on ? <span className="yc-on" style={{ left: `${(on.from / total) * 100}%`, width: `max(3px, ${(on.i.amount / total) * 100}%)` }} /> : null}
-        {on && at ? (
-          <div className="tip" data-flip={at.flip || undefined} style={{ left: at.x }}>
-            <b>{on.i.brand}</b>
-            <span className="fp-n">{md(on.i.date)}</span>
-            <strong className="fp-n">{cost(on.i)}</strong>
-          </div>
-        ) : null}
-      </div>
-      <div className="yc-ticks fp-n" aria-hidden="true">
-        {ticks.map(([key, t]) => (
-          <span key={key} data-tight={(t.to - t.from) / total < 0.06 || undefined} style={{ left: `${(t.from / total) * 100}%`, width: `${((t.to - t.from) / total) * 100}%` }}>
-            {(t.to - t.from) / total > 0.028 ? Number(key.split('-').at(-1)) : ''}
-          </span>
-        ))}
-      </div>
-      <p className="yc-say">
-        一條是一張發票，寬度就是金額。
-        {line.length > 20 ? (
-          <>
-            {' '}
-            最貴的 5 張占了 <b className="fp-n">{Math.round(share * 100)}%</b>，一半的錢花在 <b className="fp-n">{half}</b> 張上。
-          </>
-        ) : null}
-      </p>
-      <ol className="yc-five">
-        {five.map(({ i }) => (
+    <section className="an-part" aria-label="最貴的五張">
+      <Title note={list.length > 20 ? <>一半的錢花在 {half} 張上</> : undefined}>最貴的 5 張占了 {percent(share, total)}</Title>
+      <ol className="five">
+        {five.map((i) => (
           <li key={i.id}>
             <button type="button" onClick={() => onPick(i)}>
-              <i data-cat={i.cat} aria-hidden="true" />
               <span>{i.brand}</span>
-              <small className="fp-n">{i.date.slice(0, 4) === today().slice(0, 4) ? '' : `${i.date.slice(0, 4)}/`}{md(i.date)}</small>
-              <strong className="fp-big">{cost(i)}</strong>
+              <small className="fp-n">
+                {i.date.slice(0, 4) === today().slice(0, 4) ? '' : `${i.date.slice(0, 4)}/`}
+                {md(i.date)}
+              </small>
+              <strong className="fp-n">{cost(i)}</strong>
             </button>
           </li>
         ))}
       </ol>
     </section>
   )
-})
+}
 
 const Title = ({ children, note }: { children: ReactNode; note?: ReactNode }) => (
   <header className="an-title">
@@ -277,11 +184,7 @@ function Months({ rows, scope, onPick }: { rows: MonthSum[]; scope: Scope; onPic
           >
             <span className="mc-bar">
               {r.before !== null ? <s style={{ bottom: `${(r.before / most) * 100}%` }} /> : null}
-              <span style={{ height: `${(r.total / most) * 100}%` }}>
-                {r.cats.map(([cat, n]) => (
-                  <i key={cat} data-cat={cat} style={{ flexGrow: Math.max(0, n) }} />
-                ))}
-              </span>
+              <i style={{ height: `${(r.total / most) * 100}%` }} />
             </span>
             <span className="mc-x fp-n" data-minor={r.month % 3 !== 1 || undefined}>
               <span>{r.month}</span>
@@ -290,7 +193,7 @@ function Months({ rows, scope, onPick }: { rows: MonthSum[]; scope: Scope; onPic
           </button>
         ))}
         {shown ? (
-          <div className="tip tip-list" data-flip={rows.indexOf(shown) > rows.length / 2 || undefined} style={{ left: `calc((100% - var(--axis)) * ${(rows.indexOf(shown) + 0.5) / rows.length})` }}>
+          <div className="tip" data-flip={rows.indexOf(shown) > rows.length / 2 || undefined} style={{ left: `calc((100% - var(--axis)) * ${(rows.indexOf(shown) + 0.5) / rows.length})` }}>
             <p>
               <b>
                 {shown.year} 年 {shown.month} 月
@@ -303,7 +206,7 @@ function Months({ rows, scope, onPick }: { rows: MonthSum[]; scope: Scope; onPic
               .map(([cat, n]) => (
                 <p key={cat}>
                   <span>
-                    <i data-cat={cat} />
+                    <i className="dot" data-cat={cat} />
                     {catName(cat)}
                   </span>
                   <span className="fp-n">{money(n)}</span>
@@ -318,20 +221,12 @@ function Months({ rows, scope, onPick }: { rows: MonthSum[]; scope: Scope; onPic
           </div>
         ) : null}
       </div>
-      <p className="key">
-        {CATS.filter((c) => rows.some((r) => r.cats.some(([id]) => id === c.id))).map((c) => (
-          <span key={c.id}>
-            <i data-cat={c.id} />
-            {c.name}
-          </span>
-        ))}
-        {last ? (
-          <span>
-            <s />
-            去年同月
-          </span>
-        ) : null}
-      </p>
+      {last ? (
+        <p className="key">
+          <s aria-hidden="true" />
+          去年同月
+        </p>
+      ) : null}
     </section>
   )
 }
@@ -358,7 +253,6 @@ function Where({ cats, list, total, versus }: { cats: CatSum[]; list: Invoice[];
   const stores = useMemo(() => byStore(chosen ? list.filter((i) => i.cat === chosen) : list), [list, chosen])
   const ordered = [...stores].sort((a, b) => b[by] - a[by] || b.total - a.total)
   const limit = open ? 30 : 9
-  const most = ordered[0]?.[by] ?? 1
   const top = rows[0]
   return (
     <section className="an-part wh" aria-label="錢花去哪">
@@ -368,7 +262,10 @@ function Where({ cats, list, total, versus }: { cats: CatSum[]; list: Invoice[];
           {rows.map((c) => (
             <li key={c.cat}>
               <button type="button" aria-pressed={chosen === c.cat} data-dim={(chosen && chosen !== c.cat) || undefined} onClick={() => setCat(chosen === c.cat ? null : c.cat)}>
-                <span className="wh-name">{c.name}</span>
+                <span className="wh-name">
+                  <i className="dot" data-cat={c.cat} aria-hidden="true" />
+                  {c.name}
+                </span>
                 <Change by={c.before} />
                 <strong className="fp-n">{money(c.total)}</strong>
                 <span className="wh-bar">
@@ -396,11 +293,10 @@ function Where({ cats, list, total, versus }: { cats: CatSum[]; list: Invoice[];
           {ordered.slice(0, limit).map((s, k) => (
             <li key={s.brand}>
               <button type="button" onClick={() => toRecords({ brand: s.brand })} aria-label={`${s.brand}，${money(s.total)}，${s.count} 張，看紀錄`}>
-                <span className="wh-rank fp-big">{k + 1}</span>
+                <span className="wh-rank fp-n">{k + 1}</span>
                 <span className="wh-name">{s.brand}</span>
                 <small className="fp-n">{by === 'total' ? `${num(s.count)} 張` : money(s.total)}</small>
                 <strong className="fp-n">{by === 'total' ? money(s.total) : `${num(s.count)} 張`}</strong>
-                <i data-cat={s.cat} style={{ width: `${Math.max(0.4, (s[by] / most) * 100)}%` }} aria-hidden="true" />
               </button>
             </li>
           ))}
@@ -433,9 +329,8 @@ function When({ list }: { list: Invoice[] }) {
             {row.map((v, h) => (
               <i
                 key={h}
-                style={v ? { '--v': `${Math.round(12 + (v / top.n) * 88)}%` } as React.CSSProperties : undefined}
+                style={v ? { '--v': `${Math.round(10 + (v / top.n) * 62)}%` } as React.CSSProperties : undefined}
                 data-v={v ? '' : undefined}
-                data-top={(w === top.w && h === top.h) || undefined}
                 onPointerEnter={() => setAt({ w, h })}
               />
             ))}
@@ -466,7 +361,7 @@ function Habits({ list, ready }: { list: Invoice[]; ready: boolean }) {
         {rows.slice(0, 8).map((h) => (
           <li key={h.brand + h.name}>
             <button type="button" onClick={() => toRecords({ q: h.name, brand: h.brand })} aria-label={`${h.name}，${h.brand}，${h.count} 次，看紀錄`}>
-              <span className="wh-rank fp-big">{h.count}</span>
+              <span className="hb-times fp-n">{h.count} 次</span>
               <span className="hb-name">
                 {h.name}
                 <small>{h.brand}</small>
@@ -509,7 +404,6 @@ function FixedCosts({ all, to }: { all: Invoice[]; to: string }) {
           <span role="columnheader">每月</span>
         </div>
         {rows.map((r) => {
-          const most = Math.max(...r.months.map((m) => m ?? 0))
           return (
             <div role="row" key={r.brand} data-off={!r.alive || undefined}>
               <span role="cell">
@@ -520,7 +414,7 @@ function FixedCosts({ all, to }: { all: Invoice[]; to: string }) {
               </span>
               <span role="cell" className="fx-dots" aria-label={`十二個月裡有 ${r.months.filter((m) => m !== null).length} 個月`}>
                 {r.months.map((m, k) => (
-                  <i key={months[k]} title={m === null ? undefined : `${Number(months[k]!.slice(5))} 月 ${price(m, r.usd)}`} data-none={m === null || undefined} style={m === null ? undefined : { height: `${Math.max(16, (m / most) * 100)}%` }} />
+                  <i key={months[k]} title={m === null ? undefined : `${Number(months[k]!.slice(5))} 月 ${price(m, r.usd)}`} data-none={m === null || undefined} />
                 ))}
               </span>
               <strong role="cell" className="fp-n">
