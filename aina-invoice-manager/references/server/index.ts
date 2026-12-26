@@ -1,8 +1,9 @@
-import type { Backend, Cells, Env } from '@aina/sdk'
+import type { Backend, Env } from '@aina/sdk'
 import Jimp from 'jimp'
 import { InferenceSession, Tensor, env as ortEnv } from 'onnxruntime-web/wasm'
 // @ts-expect-error wasm 由建置器處理成位元組
 import ortWasmBytes from 'onnxruntime-web/ort-wasm-simd-threaded.wasm' with { type: 'bytes' }
+import { report, sync } from './sync'
 
 ortEnv.wasm.wasmBinary = ortWasmBytes as Uint8Array
 ortEnv.wasm.numThreads = 1
@@ -14,16 +15,10 @@ const CHARS_FILE_ID = 'fl_REPLACE_WITH_CHARS_FILE_ID'
 const BASE = 'https://service-mc.einvoice.nat.gov.tw'
 const REQUEST_DELAY = 250
 const MAX_CAPTCHA_ATTEMPTS = 10
-const MONTHS_BACK = 2
-const REFERER_DETAIL = 'https://www.einvoice.nat.gov.tw/portal/btc/mobile/btc502w/detail'
 
 type CookieJar = Record<string, string>
 type Session = { jar: CookieJar; sid: string }
-type ApiRecord = Record<string, unknown>
-type InvoiceItem = { invoiceNumber?: string; token?: string }
 type LoginResponse = { title?: string; redirectTo?: string }
-type SearchResponse = { title?: string; totalPages?: number; content?: InvoiceItem[] }
-type DetailResponse = { content?: ApiRecord[] }
 
 
 function sleep(ms: number) {
@@ -191,245 +186,6 @@ async function login(
   throw new Error(`已達到最大驗證碼嘗試次數（最後回應：${lastTitle}）`)
 }
 
-function toNumber(value: unknown): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const n = Number(String(value ?? '').replace(/[$,]/g, '').trim())
-  return Number.isFinite(n) ? n : 0
-}
-
-function taipeiParts(raw: string): { date: string; time: string } | null {
-  const text = raw.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')
-  const d = new Date(text)
-  if (Number.isNaN(d.getTime())) return null
-  return {
-    date: d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }),
-    time: d.toLocaleTimeString('sv-SE', { timeZone: 'Asia/Taipei', hour12: false }),
-  }
-}
-
-async function loadExisting(env: Env): Promise<Set<string>> {
-  const table = env.database(DB_ID).table('電子發票')
-  const existing = new Set<string>()
-  let offset = 0
-  while (true) {
-    const result = await table.query({ columns: ['發票號碼'], limit: 500, offset })
-    for (const row of result.rows) {
-      const value = row.cells['發票號碼']
-      if (typeof value === 'string' && value) existing.add(value)
-    }
-    offset += result.rows.length
-    if (result.rows.length === 0 || offset >= result.total) break
-  }
-  return existing
-}
-
-async function saveInvoice(
-  env: Env,
-  invoiceNumber: string,
-  invoiceData: ApiRecord,
-  details: ApiRecord[],
-): Promise<void> {
-  const db = env.database(DB_ID)
-  const invoiceTable = db.table('電子發票')
-  const detailTable = db.table('發票明細')
-  const instantRaw = String(invoiceData.invoiceInstantDate ?? '')
-  const parts = instantRaw ? taipeiParts(instantRaw) : null
-  const cells: Cells = {
-    發票號碼: invoiceNumber,
-    開立時間: instantRaw || null,
-    總金額: toNumber(invoiceData.totalAmount),
-    狀態: toNullableText(invoiceData.extStatus),
-    捐贈註記: toNullableText(invoiceData.donateMark),
-    賣方名稱: toNullableText(invoiceData.sellerName),
-    賣方統編: toNullableText(invoiceData.sellerId),
-    幣別: toNullableText(invoiceData.currency),
-    賣方地址: toNullableText(invoiceData.sellerAddress),
-    買方名稱: toNullableText(invoiceData.buyerName),
-    主要備註: toNullableText(invoiceData.mainRemark),
-    載具註記: toNullableText(invoiceData.alwFlag),
-    隨機碼: toNullableText(invoiceData.randomNumber),
-    字軌狀態: toNullableText(invoiceData.invoiceStrStatus),
-  }
-  if (parts) {
-    cells['發票日期'] = parts.date
-    cells['發票時間'] = parts.time
-  }
-  for (const key of Object.keys(cells)) {
-    if (cells[key] === null) delete cells[key]
-  }
-  const rowId = await invoiceTable.insert(cells)
-  try {
-    if (details.length > 0) {
-      await detailTable.write({
-        rows: details.map((detail) => ({
-          create: true,
-          cells: {
-            品項: String(detail.item ?? ''),
-            數量: toNumber(detail.quantity),
-            單價: toNumber(detail.unitPrice),
-            金額: toNumber(detail.amount),
-            電子發票: [rowId],
-          },
-        })),
-      })
-    }
-  } catch (error) {
-    try {
-      await invoiceTable.remove(rowId)
-    } catch {
-      // 已經刪不掉就打開始終會報錯，下次同步再處理
-    }
-    throw error
-  }
-}
-
-function toNullableText(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  const text = String(value)
-  return text === '' ? null : text
-}
-
-async function syncMonth(
-  env: Env,
-  session: Session,
-  existing: Set<string>,
-  year: number,
-  month: number,
-  now: { year: number; month: number },
-  stage: (text: string) => void,
-): Promise<{ scanned: number; added: number }> {
-  stage(`同步 ${year}-${String(month).padStart(2, '0')}：取得 JWT`)
-  const authHeaders = { 'content-type': 'application/json', authorization: `Bearer ${session.sid}`, referer: REFERER_DETAIL }
-  const mm = String(month).padStart(2, '0')
-  const lastDay = new Date(year, month, 0).getDate()
-  const searchStartDate = `${year}-${mm}-01T00:00:00.000Z`
-  const searchEndDate =
-    now.year === year && now.month === month
-      ? new Date().toISOString()
-      : `${year}-${mm}-${String(lastDay).padStart(2, '0')}T00:00:00.000Z`
-
-  await sleep(REQUEST_DELAY)
-  const jwtRes = await envFetch(env, session.jar, '/btc/cloud/api/btc502w/getSearchCarrierInvoiceListJWT', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({
-      cardCode: '',
-      carrierId2: '',
-      searchStartDate,
-      searchEndDate,
-      invoiceStatus: 'all',
-      isSearchAll: 'true',
-    }),
-  })
-  if (!jwtRes.ok) throw new Error(`JWT HTTP ${jwtRes.status}`)
-  const tokenText = await jwtRes.text()
-  const jwtInfo = `JWT ${jwtRes.status} len=${tokenText.length} quote=${tokenText.startsWith('"')}`
-
-  let totalPages = 0
-  let currentPage = 0
-  let scanned = 0
-  let added = 0
-  stage(`同步 ${year}-${String(month).padStart(2, '0')}：搜尋發票`)
-  do {
-    await sleep(REQUEST_DELAY)
-    const searchRes = await envFetch(
-      env,
-      session.jar,
-      `/btc/cloud/api/btc502w/searchCarrierInvoice?page=${currentPage}&size=100`,
-      { method: 'POST', headers: authHeaders, body: JSON.stringify({ token: tokenText }) },
-    )
-    if (!searchRes.ok) {
-      const errBody = (await searchRes.text()).slice(0, 160)
-      throw new Error(`search HTTP ${searchRes.status} (${jwtInfo}) ${errBody}`)
-    }
-    const search = (await searchRes.json()) as SearchResponse
-    if (search.title === 'Session has expired, please try again.') throw new Error('session expired')
-    totalPages = Number(search.totalPages ?? 0)
-    const content = Array.isArray(search.content) ? search.content : []
-    for (const item of content) {
-      scanned++
-      const invoiceNumber = String(item.invoiceNumber ?? '')
-      if (!invoiceNumber || existing.has(invoiceNumber)) continue
-      stage(`同步 ${year}-${String(month).padStart(2, '0')}：取得發票資料與明細`)
-      await sleep(REQUEST_DELAY)
-      const detailDataRes = await envFetch(
-        env,
-        session.jar,
-        '/btc/cloud/api/btc502w/getCarrierInvoiceDetailData?page=0&size=100',
-        { method: 'POST', headers: authHeaders, body: JSON.stringify({ invoiceToken: item.token }) },
-      )
-      if (!detailDataRes.ok) {
-        const errBody = (await detailDataRes.text()).slice(0, 160)
-        throw new Error(`detail data HTTP ${detailDataRes.status} ${errBody}`)
-      }
-      const detailPayload = (await detailDataRes.json()) as {
-        invoiceData?: ApiRecord
-        invoiceDetails?: unknown
-        allowances?: unknown
-      }
-      const invoiceData = detailPayload.invoiceData
-      if (!invoiceData) throw new Error('detail data missing invoiceData')
-      const rawDetails = detailPayload.invoiceDetails
-      const invoiceDetail = {
-        content: Array.isArray(rawDetails)
-          ? rawDetails
-          : Array.isArray((rawDetails as { content?: unknown } | undefined)?.content)
-            ? ((rawDetails as { content: ApiRecord[] }).content)
-            : [],
-      } as DetailResponse
-      const details = Array.isArray(invoiceDetail.content) ? invoiceDetail.content : []
-      stage(`同步 ${year}-${String(month).padStart(2, '0')}：寫入資料庫`)
-      await saveInvoice(env, invoiceNumber, invoiceData, details)
-      existing.add(invoiceNumber)
-      added++
-    }
-    currentPage++
-  } while (currentPage < totalPages)
-  return { scanned, added }
-}
-
-async function syncEinvoice(env: Env, stage: (text: string) => void) {
-  stage('載入 OCR 模型')
-  const { session: ortSession, chars } = await loadResources(env)
-  stage('讀取現有發票')
-  const existing = await loadExisting(env)
-  const nowDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' })
-  const [nowYearStr, nowMonthStr] = nowDate.split('-')
-  const now = { year: Number(nowYearStr), month: Number(nowMonthStr) }
-
-  const months: { year: number; month: number }[] = []
-  for (let i = 0; i < MONTHS_BACK; i++) {
-    const month = now.month - i
-    if (month <= 0) months.push({ year: now.year - 1, month: month + 12 })
-    else months.push({ year: now.year, month })
-  }
-
-  let session: Session | null = null
-  let added = 0
-  let scanned = 0
-  for (const target of months) {
-    let attempt = 0
-    let done = false
-    while (attempt < 3 && !done) {
-      try {
-        if (!session) session = await login(env, ortSession, chars, stage)
-        const result = await syncMonth(env, session, existing, target.year, target.month, now, stage)
-        added += result.added
-        scanned += result.scanned
-        done = true
-      } catch (error) {
-        attempt++
-        const message = error instanceof Error ? error.message : String(error)
-        if (message.includes('帳號或密碼錯誤')) throw error
-        session = null
-        if (attempt >= 3) throw error
-        console.log('[發票管家] 重試同步', target.year, target.month, '次數', attempt)
-      }
-    }
-  }
-  return { scanned, added }
-}
-
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url)
@@ -450,12 +206,25 @@ export default {
     const stage = (text: string) => {
       currentStage = text
     }
-    let status = '成功'
+    let status: string = '成功'
     let message = ''
     let result = { scanned: 0, added: 0 }
     try {
-      result = await syncEinvoice(env, stage)
-      message = `新增 ${result.added} 張，掃描 ${result.scanned} 張`
+      stage('載入 OCR 模型')
+      const { session: ortSession, chars } = await loadResources(env)
+      const outcome = await sync({
+        env,
+        database: DB_ID,
+        login: async () => {
+          const { jar, sid } = await login(env, ortSession, chars, stage)
+          return { sid, call: (path, init) => envFetch(env, jar, path, init) }
+        },
+        sleep,
+        now: Date.now,
+        stage,
+      })
+      result = outcome
+      ;({ status, note: message } = report(outcome))
       console.log('[發票管家] 同步完成', JSON.stringify({ ...result, ms: Date.now() - started }))
     } catch (error) {
       status = '失敗'

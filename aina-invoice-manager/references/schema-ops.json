@@ -1,5 +1,5 @@
 {
-  "說明": "把 ops 放進 MCP change_tables 的 { projectId, nodeId, basis, ops, reason }。basis 用 list_tables 回傳的值。",
+  "說明": "把 ops 放進 MCP change_tables 的 { projectId, nodeId, basis, ops, reason }。basis 用 list_tables 回傳的值。 最後一個 op 刪掉新資料庫附的空白「資料表 1」，沒有那張表就拿掉。",
   "ops": [
     {
       "op": "add",
@@ -123,6 +123,10 @@
           "type": "number"
         }
       ]
+    },
+    {
+      "op": "delete",
+      "table": "資料表 1"
     }
   ]
 }
